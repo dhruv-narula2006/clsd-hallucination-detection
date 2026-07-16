@@ -1,0 +1,29 @@
+# Virtual environment
+venv/
+__pycache__/
+*.pyc
+
+# Raw datasets - large files, not redistributed (licensing + size)
+raw_data/
+data/
+*.csv
+!requirements.txt
+
+# Large generated embeddings - regenerable via extract_clsd*.py, not needed in git
+clsd_output*/*.npy
+
+# Keep the small result artifacts (drift scores, plots) from clsd_output* folders
+!clsd_output*/drift_scores.csv
+!clsd_output*/drift_scores_with_source.csv
+!clsd_output*/*.png
+!clsd_output*/*_layers.csv
+!clsd_output*/*_transitions.csv
+
+# OS / editor junk
+.DS_Store
+Thumbs.db
+.vscode/
+*.swp
+
+# HuggingFace cache (if it ever ends up inside the project folder)
+.cache/
