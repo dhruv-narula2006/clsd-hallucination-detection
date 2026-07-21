@@ -42,6 +42,45 @@ def balance_and_cap(df, max_per_class, seed=42):
     out = pd.concat(parts, ignore_index=True)
     return out.sample(frac=1, random_state=seed).reset_index(drop=True)  # shuffle rows
 
+# ---------------------------------------------------------------------------
+# Length-matching: for a given dataframe, bin rows by word count and sample
+# equal numbers from each label WITHIN each length bin. This forces the
+# resulting label distribution to have matched length distributions - so any
+# classifier trained on this data can no longer use length as a shortcut.
+# Used as the "positive control" for the length-artifact finding: if AUROC
+# collapses toward chance after this, the original signal was length, not
+# semantics.
+# ---------------------------------------------------------------------------
+def length_match(df, max_per_class=None, n_bins=10, seed=42):
+    df = df.copy()
+    df["_wordcount"] = df["text"].astype(str).str.split().apply(len)
+
+    try:
+        df["_bin"] = pd.qcut(df["_wordcount"], q=n_bins, duplicates="drop")
+    except ValueError:
+        df["_bin"] = pd.qcut(df["_wordcount"], q=min(3, df["_wordcount"].nunique()), duplicates="drop")
+
+    matched_parts = []
+    for _, bin_df in df.groupby("_bin"):
+        counts = bin_df["label"].value_counts()
+        if len(counts) < 2:
+            continue
+        n = counts.min()
+        for label_val in counts.index:
+            sub = bin_df[bin_df["label"] == label_val]
+            matched_parts.append(sub.sample(n=n, random_state=seed))
+
+    if not matched_parts:
+        raise ValueError("No bins had both classes present - lengths may be too cleanly separated to match at all "
+                          "(which is itself a notable finding worth reporting).")
+
+    out = pd.concat(matched_parts, ignore_index=True).drop(columns=["_wordcount", "_bin"])
+    out = out.sample(frac=1, random_state=seed).reset_index(drop=True)
+
+    if max_per_class:
+        out = balance_and_cap(out, max_per_class, seed=seed)
+
+    return out
 
 # ---------------------------------------------------------------------------
 # Poly-FEVER: Label column is True/False (supported / refuted claim).
@@ -119,6 +158,10 @@ def prepare_halueval_qa(path, max_per_class):
 
 def main():
     parser = argparse.ArgumentParser(description="Prepare all four datasets into a standard text,label,source format")
+    parser.add_argument("--length_match", action="store_true",
+                         help="Also produce a length-matched version of each dataset")
+    parser.add_argument("--length_match_out_dir", type=str, default="data/prepared_balanced",
+                         help="Where to write length-matched CSVs")
     parser.add_argument("--raw_dir", type=str, required=True, help="Folder containing the 4 raw CSV files")
     parser.add_argument("--out_dir", type=str, default="data/prepared", help="Where to write prepared CSVs")
     parser.add_argument("--max_per_class", type=int, default=150,
@@ -154,6 +197,16 @@ def main():
         df.to_csv(out_path, index=False)
         print(f"  -> saved {len(df)} rows to {out_path}  (label counts: {df['label'].value_counts().to_dict()})")
         all_prepared.append(df)
+        if args.length_match:
+            os.makedirs(args.length_match_out_dir, exist_ok=True)
+            try:
+                lm_df = length_match(df, max_per_class=args.max_per_class)
+                lm_path = os.path.join(args.length_match_out_dir, out_name.replace(".csv", "_lengthmatched.csv"))
+                lm_df.to_csv(lm_path, index=False)
+                print(f"  -> length-matched: saved {len(lm_df)} rows to {lm_path}  "
+                      f"(label counts: {lm_df['label'].value_counts().to_dict()})")
+            except ValueError as e:
+                print(f"  -> length-matching SKIPPED for {raw_name}: {e}")
 
     if all_prepared:
         combined = pd.concat(all_prepared, ignore_index=True)
@@ -163,6 +216,13 @@ def main():
         print(f"\nCombined small sample -> {combined_path}  ({len(combined_small)} rows total)")
         print(combined_small["source"].value_counts())
 
+    if all_prepared and args.length_match:
+        combined = pd.concat(all_prepared, ignore_index=True)
+        combined_lm = length_match(combined, max_per_class=args.combined_max_per_class)
+        combined_lm_path = os.path.join(args.length_match_out_dir, "combined_small_lengthmatched.csv")
+        combined_lm.to_csv(combined_lm_path, index=False)
+        print(f"\nLength-matched combined sample -> {combined_lm_path}  ({len(combined_lm)} rows total)")
+        print(combined_lm["source"].value_counts())
 
 if __name__ == "__main__":
     main()
