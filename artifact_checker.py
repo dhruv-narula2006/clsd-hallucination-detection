@@ -30,6 +30,14 @@ reusable tool, run against any (drift_dir, prepared_file) pair:
       entity-substitution artifacts that length-matching alone won't catch.
       (formalizes the manual TF-IDF check used during the ICR/CLSD replication)
 
+  Stage 6 - LOGISTIC REGRESSION DEBIAS (mitigation, not just diagnosis)
+      Complementary to Stage 4's resampling-based positive control: instead
+      of dropping data to match length distributions, this mathematically
+      subtracts a length-only classifier's contribution (on the logit scale)
+      from the drift classifier's score, using ALL original data. If AUROC
+      survives this subtraction, that's a second, independent line of
+      evidence that the signal isn't purely length-derived.
+
 USAGE:
     python artifact_checker.py --drift_dir clsd_output_gpt2_last --prepared_file data/prepared/combined_small.csv --tokenizer_name gpt2
 
@@ -44,9 +52,10 @@ import pandas as pd
 from transformers import AutoTokenizer
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
-from sklearn.model_selection import StratifiedKFold, cross_val_score
+from sklearn.model_selection import StratifiedKFold, cross_val_score, cross_val_predict
 from sklearn.preprocessing import StandardScaler
 from sklearn.pipeline import make_pipeline
+from sklearn.metrics import roc_auc_score
 
 METRICS = ["clsd_sum", "clsd_var", "clsd_late", "clsd_peak"]
 
@@ -253,6 +262,85 @@ def stage5_vocab_differential(matched_df, top_n=15):
 
 
 # ---------------------------------------------------------------------------
+# Stage 6: logistic regression debias / residualization (mitigation, not just diagnosis)
+# ---------------------------------------------------------------------------
+
+def _logit(p, eps=1e-6):
+    p = np.clip(p, eps, 1 - eps)
+    return np.log(p / (1 - p))
+
+
+def stage6_residualization(drift_df, tokenizer, n_folds, seed):
+    """
+    Instead of resampling data to remove length's influence (Stage 4), this
+    mathematically subtracts length's contribution from the drift classifier's
+    score, keeping all original data.
+
+    Steps:
+      1. Get out-of-fold predicted probabilities from a length-ONLY classifier.
+      2. Get out-of-fold predicted probabilities from the drift-feature classifier.
+      3. Subtract on the logit (log-odds) scale: debiased_logit = drift_logit - length_logit
+      4. Re-score AUROC using the debiased logits instead of the raw drift scores.
+
+    If AUROC survives after this subtraction, the drift classifier is doing
+    more than re-deriving length - a complementary check to Stage 4's
+    resampling-based positive control, using the SAME data (no downsampling).
+    """
+    print("\n" + "=" * 70)
+    print("STAGE 6: Logistic regression debias (residualization)")
+    print("=" * 70)
+
+    labels = drift_df["label"].values
+    if len(np.unique(labels)) < 2 or len(labels) < n_folds * 2:
+        print("Not enough data/classes - skipping.")
+        return None
+
+    token_lengths = token_lengths_for(drift_df, tokenizer)
+    X_drift = drift_df[METRICS].values
+
+    skf = StratifiedKFold(n_splits=n_folds, shuffle=True, random_state=seed)
+
+    length_clf = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))
+    drift_clf = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))
+
+    length_probs = cross_val_predict(length_clf, token_lengths, labels, cv=skf, method="predict_proba")[:, 1]
+    drift_probs = cross_val_predict(drift_clf, X_drift, labels, cv=skf, method="predict_proba")[:, 1]
+
+    auc_raw_drift = roc_auc_score(labels, drift_probs)
+    auc_length = roc_auc_score(labels, length_probs)
+
+    debiased_logits = _logit(drift_probs) - _logit(length_probs)
+    auc_debiased = roc_auc_score(labels, debiased_logits)
+
+    print(f"Length-only AUROC (out-of-fold):        {auc_length:.3f}")
+    print(f"Drift-feature AUROC (out-of-fold, raw): {auc_raw_drift:.3f}")
+    print(f"Drift-feature AUROC (debiased):         {auc_debiased:.3f}")
+    print()
+
+    drop = auc_raw_drift - auc_debiased
+    if auc_debiased >= auc_raw_drift - 0.03:
+        print("VERDICT: debiasing barely changes AUROC - the drift signal survives")
+        print("length being explicitly subtracted out. Consistent with Stage 4's")
+        print("resampling-based positive control, via an independent method.")
+        verdict = "survives_debiasing"
+    elif auc_debiased <= 0.55:
+        print("VERDICT: debiasing collapses AUROC toward chance - the drift signal")
+        print("was largely redundant with length after all.")
+        verdict = "collapses_on_debiasing"
+    else:
+        print("VERDICT: partial drop - some of the signal was length-derived, some was not.")
+        verdict = "partial"
+
+    return {
+        "auc_length": float(auc_length),
+        "auc_raw_drift": float(auc_raw_drift),
+        "auc_debiased": float(auc_debiased),
+        "drop": float(drop),
+        "verdict": verdict,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -291,6 +379,7 @@ def main():
 
     results = {}
     results["stage1"] = stage1_length_confound(drift_df, tokenizer, args.n_folds, args.seed)
+    results["stage6"] = stage6_residualization(drift_df, tokenizer, args.n_folds, args.seed)
 
     if has_source_col:
         results["stage2"] = stage2_source_imbalance(merged)
@@ -313,6 +402,10 @@ def main():
     print("=" * 70)
     print(f"Stage 1 (length):            {results['stage1']['verdict']}  "
           f"(length AUROC={results['stage1']['auc_length']}, drift AUROC={results['stage1']['auc_drift']})")
+    if results.get("stage6"):
+        print(f"Stage 6 (debiasing):          {results['stage6']['verdict']}  "
+              f"(raw AUROC={results['stage6']['auc_raw_drift']:.3f}, "
+              f"debiased AUROC={results['stage6']['auc_debiased']:.3f})")
     if results.get("stage2"):
         print(f"Stage 2 (composition):        max imbalance={results['stage2']['max_composition_diff']}")
     if results.get("stage3"):

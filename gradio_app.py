@@ -34,6 +34,7 @@ from artifact_checker import (
     stage3_per_source_isolation,
     stage4_length_matched_retest,
     stage5_vocab_differential,
+    stage6_residualization,
 )
 
 _tokenizer_cache = {}
@@ -82,7 +83,7 @@ def bar_chart(labels, before, after=None, title="", ylabel="AUROC"):
 
 def run_diagnostics(drift_dir, prepared_file, tokenizer_name, n_folds, seed, skip_stage5, progress=gr.Progress()):
     if not drift_dir or not prepared_file:
-        return ("Pick a drift_dir and prepared_file first.", None, None, None, None, None, None, "")
+        return ("Pick a drift_dir and prepared_file first.", None, None, None, None, None, None, None, None, "")
 
     progress(0.05, desc="Loading data...")
     drift_df = pd.read_csv(os.path.join(drift_dir, "drift_scores.csv"))
@@ -111,6 +112,21 @@ def run_diagnostics(drift_dir, prepared_file, tokenizer_name, n_folds, seed, ski
     s1_text = (f"Verdict: {s1['verdict']}\n"
                f"Length-only AUROC: {s1['auc_length']:.3f}\n"
                f"Drift-feature AUROC: {s1['auc_drift']:.3f}")
+
+    progress(0.4, desc="Stage 6: debiasing...")
+    s6 = stage6_residualization(drift_df, tokenizer, int(n_folds), int(seed))
+    fig6 = None
+    s6_text = "N/A — not enough data"
+    if s6:
+        fig6 = bar_chart(
+            ["Length only", "Drift (raw)", "Drift (debiased)"],
+            [s6["auc_length"], s6["auc_raw_drift"], s6["auc_debiased"]],
+            title="Stage 6 — Effect of Subtracting Length (Logit Scale)",
+        )
+        s6_text = (f"Verdict: {s6['verdict']}\n"
+                   f"Length-only AUROC: {s6['auc_length']:.3f}\n"
+                   f"Drift AUROC (raw): {s6['auc_raw_drift']:.3f}\n"
+                   f"Drift AUROC (debiased): {s6['auc_debiased']:.3f}")
 
     fig2 = None
     s2_text = "N/A — single-source file"
@@ -171,7 +187,7 @@ def run_diagnostics(drift_dir, prepared_file, tokenizer_name, n_folds, seed, ski
         s4_text = "Skipped — Stage 1 verdict was 'length_confound', length already explains the signal."
 
     progress(1.0, desc="Done")
-    return header, fig1, s1_text, s2_text, fig3, s3_text, s4_text, s5_html
+    return header, fig1, s1_text, fig6, s6_text, s2_text, fig3, s3_text, s4_text, s5_html
 
 
 with gr.Blocks(title="CLSD Artifact Checker") as demo:
@@ -198,9 +214,17 @@ with gr.Blocks(title="CLSD Artifact Checker") as demo:
             fig1_out = gr.Plot()
             s1_out = gr.Textbox(label="Verdict", interactive=False)
         with gr.Column():
+            gr.Markdown("### Stage 6 — Debiasing (Residualization)")
+            fig6_out = gr.Plot()
+            s6_out = gr.Textbox(label="Verdict", interactive=False)
+
+    with gr.Row():
+        with gr.Column():
             gr.Markdown("### Stage 3 — Per-Source Isolation")
             fig3_out = gr.Plot()
             s3_out = gr.Textbox(label="Strongest source", interactive=False)
+        with gr.Column():
+            gr.Markdown("*(reserved)*")
 
     s2_out = gr.Textbox(label="Stage 2 — Source/Label Composition", interactive=False)
     s4_out = gr.Textbox(label="Stage 4 — Length-Matched Re-test", interactive=False)
@@ -211,7 +235,7 @@ with gr.Blocks(title="CLSD Artifact Checker") as demo:
     run_btn.click(
         run_diagnostics,
         inputs=[drift_dir, prepared_file, tokenizer_name, n_folds, seed, skip_stage5],
-        outputs=[header_out, fig1_out, s1_out, s2_out, fig3_out, s3_out, s4_out, s5_out],
+        outputs=[header_out, fig1_out, s1_out, fig6_out, s6_out, s2_out, fig3_out, s3_out, s4_out, s5_out],
     )
 
 if __name__ == "__main__":
