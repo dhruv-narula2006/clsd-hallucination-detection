@@ -48,6 +48,52 @@ the pre-transformer input embedding layer.
 See [`docs/CLSD_Findings_Report.docx`](docs/CLSD_Findings_Report.docx) for the full
 experimental report with all tables and formulas.
 
+### Follow-up: length-matched positive control (two-artifact finding)
+
+The findings above establish that a length-only classifier can *match* the drift-based
+signal — but that alone doesn't prove length is the *entire* explanation. A positive
+control was run: HaluEval-QA was resampled so both classes have matched word-count
+distributions (mean ~24.4 words, near-identical std, for both labels), then the full
+extraction + classification pipeline was rerun on this length-matched data.
+
+| Test | GPT-2 (last, full vector) | Flan-T5 (last, full vector) |
+|---|---|---|
+| AUROC, HaluEval-QA (original) | 0.978 | 0.976 |
+| AUROC, HaluEval-QA (length-matched) | 0.952 | 0.982 |
+
+**The signal barely moved.** If length were the whole story, matching the length
+distributions should have driven AUROC toward chance (~0.5) — it didn't. A follow-up
+TF-IDF differential analysis on the length-matched data surfaced a **second,
+independent artifact**: hallucinated and grounded answers in HaluEval-QA cluster
+around systematically different topics/entities (e.g. *stephen, drafted, actress,
+comedian* vs. *new, city, county, football, coach*), consistent with how the
+dataset's incorrect answers were likely constructed (cross-question entity
+substitution rather than genuine model failure).
+
+This same pattern was also checked on the full 5-architecture, multi-source
+`combined_small.csv` file — there, no architecture ever exceeded ~0.69 AUROC even
+*before* length-matching, and values shifted inconsistently afterward, consistent
+with noise around chance rather than a suppressed effect. The strong, length-matching-
+resistant signal is specific to HaluEval-QA.
+
+See [`docs/length_matching_results.md`](docs/length_matching_results.md) for the full
+before/after table across all 5 architectures, and
+[`results_dashboard.html`](results_dashboard.html) for a visual summary (open directly
+in a browser, no server required).
+
+### Cross-paper validation: the same failure mode in an independent method
+
+The length-artifact diagnostic developed here was generalized into a reusable tool
+(see below) and applied to a completely separate, more recent published method — the
+[ICR Probe](https://arxiv.org/abs/2507.16488) (Zhang et al., 2025) — replicated locally
+on Qwen2.5-0.5B. The result: ICR Probe's one strong result (HaluEval-QA, AUROC 0.952,
+8-seed mean gap vs. length-only of only +0.0097) is statistically indistinguishable
+from a length-only baseline, while its results on three datasets without HaluEval's
+length imbalance (SQuAD, HotpotQA, TriviaQA) hover near chance for both methods — the
+same failure mode found in CLSD, independently confirmed on an unrelated architecture
+and paper. See [`docs/icr_bridge_narrative.md`](docs/icr_bridge_narrative.md) for the
+full writeup, including bugs found in the original paper's public repo along the way.
+
 ## Repository Structure
 
 ```
@@ -56,6 +102,7 @@ CLSD_Project/
 ├── requirements.txt
 ├── .gitignore
 ├── prepare_datasets.py          # standardizes 4 raw datasets into text/label/source CSVs
+│                                 # (--length_match flag produces a length-matched positive-control variant)
 ├── extract_clsd.py              # layer-wise extraction for encoder models (BERT/RoBERTa/DeBERTa)
 ├── extract_clsd_generative.py   # layer-wise extraction for decoder-only models (GPT-2)
 ├── extract_clsd_t5.py           # layer-wise extraction for encoder-decoder models (Flan-T5)
@@ -66,8 +113,15 @@ CLSD_Project/
 ├── check_source_label_imbalance.py  # tests for sampling bias between labels
 ├── check_halueval_specific.py   # decisive test isolating the HaluEval-QA effect
 ├── layer_ablation.py            # per-layer / per-transition signal localization
+├── artifact_checker.py          # unified diagnostic tool: combines length, composition,
+│                                 # per-source, length-matching, and TF-IDF topic checks
+│                                 # into one reusable CLI, runnable on any drift/prepared pair
+├── gradio_app.py                # interactive UI wrapping artifact_checker.py for live demos
+├── results_dashboard.html       # static visual summary of all key results (open in browser)
 └── docs/
-    └── CLSD_Findings_Report.docx
+    ├── CLSD_Findings_Report.docx
+    ├── length_matching_results.md   # before/after AUROC table, all 5 architectures
+    └── icr_bridge_narrative.md      # cross-paper validation on ICR Probe + viva Q&A prep
 ```
 
 > **Note on data:** the four raw datasets (Poly-FEVER, FactCHD, HADES, HaluEval) are
@@ -83,11 +137,19 @@ source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
+For the interactive diagnostic UI (optional):
+```bash
+pip install gradio matplotlib
+```
+
 ## Reproducing the Results
 
 ```bash
 # 1. Standardize raw datasets into a common format
 python prepare_datasets.py --raw_dir <path_to_raw_csvs> --out_dir data/prepared_600 --max_per_class 300 --combined_max_per_class 300
+
+# 1b. (Optional) also produce a length-matched positive-control variant
+python prepare_datasets.py --raw_dir <path_to_raw_csvs> --out_dir data/prepared --length_match
 
 # 2. Extract layer-wise embeddings (choose one model family)
 python extract_clsd_generative.py --input data/prepared_600/combined_small.csv --text_col text --label_col label --max_samples 600 --model_name gpt2 --pooling last --output_dir clsd_output_gpt2_last_600
@@ -100,6 +162,13 @@ python analyze_by_source.py --drift_dir clsd_output_gpt2_last_600 --prepared_fil
 
 # 5. Run the decisive confound check
 python check_halueval_specific.py --drift_dir clsd_output_gpt2_last_600 --prepared_file data/prepared_600/combined_small.csv --tokenizer_name gpt2
+
+# 6. Or run the full unified diagnostic pipeline (length + composition + per-source + length-matching + TF-IDF) in one command
+python artifact_checker.py --drift_dir clsd_output_gpt2_last_600 --prepared_file data/prepared_600/combined_small.csv --tokenizer_name gpt2
+
+# 7. Or launch the interactive version of the same tool
+python gradio_app.py
+# then open http://127.0.0.1:7860
 ```
 
 ## Datasets Used
