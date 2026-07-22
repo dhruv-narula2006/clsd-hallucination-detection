@@ -81,6 +81,29 @@ before/after table across all 5 architectures, and
 [`results_dashboard.html`](results_dashboard.html) for a visual summary (open directly
 in a browser, no server required).
 
+### Second confirmation: logistic regression debiasing (no data thrown away)
+
+The length-matched positive control above works by *resampling* — deliberately
+discarding rows so both classes have matched lengths. That's strong evidence, but it's
+still worth confirming with a method that doesn't throw any data away. A second,
+independent check — **residualization** — was added: fit a length-only classifier,
+subtract its predicted contribution (on the log-odds scale) from the drift classifier's
+score, and re-measure AUROC using every original example.
+
+| Test | GPT-2 (last, HaluEval-QA) |
+|---|---|
+| AUROC, length-only | 0.733 |
+| AUROC, drift features (raw) | 0.956 |
+| AUROC, drift features (debiased — length's contribution subtracted out) | 0.930 |
+
+The debiased AUROC barely drops from the raw score, agreeing with the resampling-based
+result above via a completely independent statistical method. Three separate checks —
+(1) drift beats a length-only baseline outright, (2) the signal survives resampling to
+match lengths, (3) the signal survives having length's contribution mathematically
+subtracted out — now converge on the same conclusion: **length is not the (whole)
+explanation for HaluEval-QA's strong signal.** The topic/entity artifact from the
+TF-IDF analysis remains the leading candidate for what the surviving signal reflects.
+
 ### Cross-paper validation: the same failure mode in an independent method
 
 The length-artifact diagnostic developed here was generalized into a reusable tool
@@ -114,12 +137,13 @@ CLSD_Project/
 ├── check_halueval_specific.py   # decisive test isolating the HaluEval-QA effect
 ├── layer_ablation.py            # per-layer / per-transition signal localization
 ├── artifact_checker.py          # unified diagnostic tool: combines length, composition,
-│                                 # per-source, length-matching, and TF-IDF topic checks
-│                                 # into one reusable CLI, runnable on any drift/prepared pair
+│                                 # per-source, length-matching, TF-IDF topic, and
+│                                 # logistic-regression debiasing checks into one
+│                                 # reusable CLI, runnable on any drift/prepared pair
 ├── gradio_app.py                # interactive UI wrapping artifact_checker.py for live demos
 ├── results_dashboard.html       # static visual summary of all key results (open in browser)
 └── docs/
-    ├── CLSD_Findings_Report.docx
+    ├── CLSD_Findings_Report_(15-7-26).docx
     ├── length_matching_results.md   # before/after AUROC table, all 5 architectures
     └── icr_bridge_narrative.md      # cross-paper validation on ICR Probe + viva Q&A prep
 ```
@@ -163,7 +187,9 @@ python analyze_by_source.py --drift_dir clsd_output_gpt2_last_600 --prepared_fil
 # 5. Run the decisive confound check
 python check_halueval_specific.py --drift_dir clsd_output_gpt2_last_600 --prepared_file data/prepared_600/combined_small.csv --tokenizer_name gpt2
 
-# 6. Or run the full unified diagnostic pipeline (length + composition + per-source + length-matching + TF-IDF) in one command
+# 6. Or run the full unified diagnostic pipeline in one command — length confound (Stage 1),
+#    debiasing (Stage 6), source composition (Stage 2), per-source isolation (Stage 3),
+#    length-matched re-test (Stage 4), and TF-IDF topic differential (Stage 5)
 python artifact_checker.py --drift_dir clsd_output_gpt2_last_600 --prepared_file data/prepared_600/combined_small.csv --tokenizer_name gpt2
 
 # 7. Or launch the interactive version of the same tool
