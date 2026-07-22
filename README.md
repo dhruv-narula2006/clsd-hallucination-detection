@@ -45,7 +45,7 @@ independent confound checks (pooled length-alone test, source/label balance chec
 and a full layer-by-layer ablation showing the HaluEval effect is visible even at
 the pre-transformer input embedding layer.
 
-See [`docs/CLSD_Findings_Report.docx`](docs/CLSD_Findings_Report.docx) for the full
+See [`docs/CLSD_Findings_Report_(15-7-26).docx`](docs/CLSD_Findings_Report_(15-7-26).docx) for the full
 experimental report with all tables and formulas.
 
 ### Follow-up: length-matched positive control (two-artifact finding)
