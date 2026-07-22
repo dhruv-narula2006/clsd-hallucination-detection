@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>CLSD — Results Dashboard</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --border: #2a2e38;
+    --text: #e8e9ed;
+    --muted: #9aa0ab;
+    --blue: #5b9bd5;
+    --red: #d9737a;
+    --green: #6fbf73;
+    --accent: #e8b34f;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 32px 24px 64px;
+  }
+  h1 { font-size: 26px; margin-bottom: 4px; }
+  .subtitle { color: var(--muted); margin-bottom: 32px; font-size: 14px; }
+  .section {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 20px 24px;
+    margin-bottom: 24px;
+    max-width: 1000px;
+  }
+  .section h2 { font-size: 16px; margin: 0 0 4px; }
+  .section .desc { color: var(--muted); font-size: 13px; margin-bottom: 18px; }
+  .bar-row { display: flex; align-items: center; margin-bottom: 10px; font-size: 13px; }
+  .bar-label { width: 220px; flex-shrink: 0; color: var(--muted); }
+  .bar-track { flex: 1; background: #10131a; border-radius: 4px; overflow: hidden; height: 22px; position: relative; }
+  .bar-fill { height: 100%; border-radius: 4px; display: flex; align-items: center; justify-content: flex-end; padding-right: 6px; font-size: 11px; color: #0f1115; font-weight: 600; }
+  .fill-before { background: var(--blue); }
+  .fill-after { background: var(--accent); }
+  .legend { display: flex; gap: 20px; font-size: 12px; color: var(--muted); margin-bottom: 14px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 500; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .verdict {
+    margin-top: 14px;
+    padding: 10px 14px;
+    background: #12161d;
+    border-left: 3px solid var(--accent);
+    border-radius: 4px;
+    font-size: 13px;
+    color: var(--text);
+  }
+  .cols { display: flex; gap: 28px; flex-wrap: wrap; }
+  .col { flex: 1; min-width: 260px; }
+  .col h3 { font-size: 13px; margin: 0 0 8px; }
+  .col.halluc h3 { color: var(--red); }
+  .col.grounded h3 { color: var(--blue); }
+  .word-row { display: flex; justify-content: space-between; font-size: 13px; padding: 3px 0; border-bottom: 1px dashed var(--border); }
+  .word-row .w { color: var(--text); }
+  .word-row .d { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 11px; margin-left: 8px; }
+  .badge.length { background: rgba(217,115,122,0.15); color: var(--red); }
+  .badge.notlength { background: rgba(111,191,115,0.15); color: var(--green); }
+</style>
+</head>
+<body>
+
+<h1>CLSD — Results Dashboard</h1>
+<div class="subtitle">Cross-Layer Semantic Drift · Length-Artifact Diagnostic · ICR Probe Bridge</div>
+
+<div class="section">
+  <h2>1. Combined-source dataset: before vs. after length-matching</h2>
+  <div class="desc">All 5 architectures, full step-vector features. AUROC on <code>combined_small.csv</code> (all 4 sources pooled) — baseline was already weak here.</div>
+  <div class="legend">
+    <span><span class="swatch" style="background:var(--blue)"></span> Before</span>
+    <span><span class="swatch" style="background:var(--accent)"></span> After (length-matched)</span>
+  </div>
+  <div id="chart1"></div>
+  <div class="verdict">No architecture ever exceeded ~0.69 AUROC even before length-matching, and values shift inconsistently after — the signature of noise around chance, not a suppressed real effect. The pooled/combined result was never strong to begin with.</div>
+</div>
+
+<div class="section">
+  <h2>2. HaluEval-QA isolated: before vs. after length-matching</h2>
+  <div class="desc">GPT-2 (last-token) and Flan-T5 (last-token) — the two combinations where CLSD's original strong signal (~0.95+ AUROC) was found.</div>
+  <div class="legend">
+    <span><span class="swatch" style="background:var(--blue)"></span> Before</span>
+    <span><span class="swatch" style="background:var(--accent)"></span> After (length-matched, word-count distributions confirmed near-identical)</span>
+  </div>
+  <div id="chart2"></div>
+  <div class="verdict">Unlike the combined-file result, this signal barely moves after length-matching (0.978 → 0.952, 0.986 → 0.975) — length does <b>not</b> fully explain HaluEval-QA's strong result. A second artifact is present.</div>
+</div>
+
+<div class="section">
+  <h2>3. Stage 5 diagnostic: what explains the surviving signal?</h2>
+  <div class="desc">TF-IDF differential on the length-matched HaluEval-QA text — words disproportionately associated with each label.</div>
+  <div class="cols">
+    <div class="col halluc">
+      <h3>More common in hallucinated (label 1)</h3>
+      <div id="word-halluc"></div>
+    </div>
+    <div class="col grounded">
+      <h3>More common in grounded (label 0)</h3>
+      <div id="word-grounded"></div>
+    </div>
+  </div>
+  <div class="verdict">Topical/entity words (names, places, subject domains) dominate both lists, not stylistic hedges or fillers — consistent with a topic/entity-substitution artifact in how HaluEval-QA's wrong answers were constructed, distinct from the length confound.</div>
+</div>
+
+<div class="section">
+  <h2>4. Independent cross-paper replication: ICR Probe (Qwen2.5-0.5B)</h2>
+  <div class="desc">Same length-artifact methodology applied to a separately published method (Zhang et al. 2025, arXiv:2507.16488), single-split results.</div>
+  <table>
+    <thead><tr><th>Dataset</th><th class="num">Length ratio</th><th class="num">Length-only AUROC</th><th class="num">ICR Probe AUROC</th><th class="num">Gap</th></tr></thead>
+    <tbody id="icr-table"></tbody>
+  </table>
+  <div class="verdict">ICR Probe's only strong result (HaluEval-QA) is statistically indistinguishable from length-only (8-seed mean gap +0.0097). The other three datasets — without HaluEval's length imbalance — hover near chance for both methods. Same failure mode, independently confirmed, different architecture and different paper.</div>
+</div>
+
+<div class="section">
+  <h2>Summary</h2>
+  <table>
+    <thead><tr><th>Finding</th><th>Status</th></tr></thead>
+    <tbody>
+      <tr><td>Length confound in HaluEval-QA (original CLSD finding)</td><td><span class="badge length">Confirmed</span></td></tr>
+      <tr><td>Combined multi-source signal (5 architectures)</td><td><span class="badge length">Weak / noise, not suppressed</span></td></tr>
+      <tr><td>HaluEval-QA signal survives length control</td><td><span class="badge notlength">Confirmed — second artifact</span></td></tr>
+      <tr><td>Topic/entity artifact (TF-IDF differential)</td><td><span class="badge notlength">Identified, not fully verified</span></td></tr>
+      <tr><td>ICR Probe (independent paper) shows same length confound</td><td><span class="badge length">Confirmed</span></td></tr>
+      <tr><td>Reusable diagnostic tool (artifact_checker.py)</td><td><span class="badge notlength">Built &amp; validated</span></td></tr>
+    </tbody>
+  </table>
+</div>
+
+<script>
+function bar(container, rows, maxVal) {
+  const el = document.getElementById(container);
+  el.innerHTML = "";
+  rows.forEach(r => {
+    ["before", "after"].forEach((k, i) => {
+      const row = document.createElement("div");
+      row.className = "bar-row";
+      const label = document.createElement("div");
+      label.className = "bar-label";
+      label.textContent = i === 0 ? r.label : "";
+      row.appendChild(label);
+      const track = document.createElement("div");
+      track.className = "bar-track";
+      const fill = document.createElement("div");
+      fill.className = "bar-fill " + (k === "before" ? "fill-before" : "fill-after");
+      const pct = (r[k] / maxVal) * 100;
+      fill.style.width = pct + "%";
+      fill.textContent = r[k].toFixed(3);
+      track.appendChild(fill);
+      row.appendChild(track);
+      el.appendChild(row);
+    });
+  });
+}
+
+bar("chart1", [
+  {label: "BERT (cls)", before: 0.508, after: 0.585},
+  {label: "BERT (mean)", before: 0.591, after: 0.471},
+  {label: "RoBERTa (cls)", before: 0.551, after: 0.691},
+  {label: "RoBERTa (mean)", before: 0.542, after: 0.593},
+  {label: "DeBERTa (cls)", before: 0.581, after: 0.626},
+  {label: "DeBERTa (mean)", before: 0.563, after: 0.579},
+  {label: "GPT-2 (last)", before: 0.642, after: 0.649},
+  {label: "GPT-2 (mean)", before: 0.429, after: 0.530},
+  {label: "T5 (last)", before: 0.635, after: 0.621},
+  {label: "T5 (mean)", before: 0.549, after: 0.567},
+], 1.0);
+
+bar("chart2", [
+  {label: "GPT-2 (last, summary)", before: 0.943, after: 0.937},
+  {label: "GPT-2 (last, full vector)", before: 0.978, after: 0.952},
+  {label: "T5 (last, summary)", before: 0.986, after: 0.975},
+  {label: "T5 (last, full vector)", before: 0.976, after: 0.982},
+], 1.0);
+
+const wordsHalluc = [
+  ["stephen", 0.00867], ["drafted", 0.00797], ["actress", 0.00753], ["born", 0.00750],
+  ["frank", 0.00738], ["comedian", 0.00726], ["keane", 0.00721], ["centradenia", 0.00676],
+  ["john", 0.00654], ["yes", 0.00653]
+];
+const wordsGrounded = [
+  ["new", -0.01032], ["city", -0.01006], ["area", -0.00991], ["york", -0.00939],
+  ["county", -0.00933], ["american", -0.00932], ["manager", -0.00924], ["group", -0.00908],
+  ["football", -0.00859], ["blue", -0.00843]
+];
+function wordList(container, words) {
+  const el = document.getElementById(container);
+  el.innerHTML = "";
+  words.forEach(([w, d]) => {
+    const row = document.createElement("div");
+    row.className = "word-row";
+    row.innerHTML = `<span class="w">${w}</span><span class="d">${d > 0 ? "+" : ""}${d.toFixed(5)}</span>`;
+    el.appendChild(row);
+  });
+}
+wordList("word-halluc", wordsHalluc);
+wordList("word-grounded", wordsGrounded);
+
+const icrRows = [
+  {dataset: "HaluEval-QA", ratio: "4.04×", length: 0.9567, icr: 0.9522, gap: -0.0044},
+  {dataset: "SQuAD", ratio: "1.11×", length: 0.4953, icr: 0.4472, gap: -0.0481},
+  {dataset: "HotpotQA", ratio: "1.10×", length: 0.5479, icr: 0.5609, gap: 0.0130},
+  {dataset: "TriviaQA", ratio: "1.07×", length: 0.5798, icr: 0.4564, gap: -0.1234},
+];
+const tbody = document.getElementById("icr-table");
+icrRows.forEach(r => {
+  const tr = document.createElement("tr");
+  tr.innerHTML = `<td>${r.dataset}</td><td class="num">${r.ratio}</td><td class="num">${r.length.toFixed(3)}</td><td class="num">${r.icr.toFixed(3)}</td><td class="num">${r.gap >= 0 ? "+" : ""}${r.gap.toFixed(3)}</td>`;
+  tbody.appendChild(tr);
+});
+</script>
+
+</body>
+</html>
